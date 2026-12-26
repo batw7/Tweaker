@@ -1,6 +1,6 @@
+use crate::util::local_hms;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -28,6 +28,8 @@ pub struct RunState {
 
 pub struct FinishInfo {
     pub kind: RunKind,
+    pub applied_count: usize,
+    pub total_count: usize,
     pub restart_required: bool,
 }
 
@@ -45,15 +47,9 @@ impl RunState {
         }
     }
 
-    fn timestamp() -> String {
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let (h, m, s) = (secs / 3600 % 24, secs / 60 % 60, secs % 60);
-        format!("{:02}:{:02}:{:02}", h, m, s)
-    }
-
-    /// Append a line to the in-memory log only. No files are written.
+    /// Append a line with local wall-clock timestamp to the in-memory log.
     pub fn log(&self, msg: &str) {
-        let line = format!("[{}] {}", Self::timestamp(), msg);
+        let line = format!("[{}] {}", local_hms(), msg);
         if let Ok(mut logs) = self.logs.lock() {
             logs.push(line);
             let len = logs.len();
@@ -83,10 +79,21 @@ impl RunState {
         }
     }
 
-    pub fn finish(&self, kind: RunKind, restart_required: bool) {
+    pub fn finish(
+        &self,
+        kind: RunKind,
+        applied_count: usize,
+        total_count: usize,
+        restart_required: bool,
+    ) {
         self.running.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut f) = self.finished.lock() {
-            *f = Some(FinishInfo { kind, restart_required });
+            *f = Some(FinishInfo {
+                kind,
+                applied_count,
+                total_count,
+                restart_required,
+            });
         }
     }
 

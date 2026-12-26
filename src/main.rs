@@ -16,8 +16,8 @@ fn splash_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Neverours Splash")
-            .with_inner_size([460.0, 300.0])
-            .with_min_inner_size([460.0, 300.0])
+            .with_inner_size([460.0, 280.0])
+            .with_min_inner_size([460.0, 280.0])
             .with_resizable(false)
             .with_decorations(false)
             .with_transparent(true),
@@ -54,6 +54,13 @@ fn cli_preset(args: &[String]) -> Option<Preset> {
 }
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let is_cli = args.iter().any(|a| a == "--apply-preset");
+
+    if is_cli {
+        let _ = util::attach_parent_console();
+    }
+
     // Administrator privileges are mandatory for every mode.
     if !util::is_elevated() {
         let relaunched = util::relaunch_as_admin();
@@ -63,20 +70,19 @@ fn main() -> eframe::Result<()> {
                 &[
                     "-NoProfile",
                     "-Command",
-                    "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Neverours Tweaker yonetici yetkisiyle baslatilmali.')",
+                    "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Neverours Tweaker yönetici yetkisiyle başlatılmalı.')",
                 ],
             );
         }
         return Ok(());
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(preset) = cli_preset(&args) {
         let code = tweaks::apply_preset_headless(preset);
         std::process::exit(code);
     }
 
-    // 1) Borderless, centered, draggable splash: "Welcome <PC>" + spinner, ~5 s.
+    // 1) Borderless, centered, clickable splash (~1.6 s).
     eframe::run_native(
         "neverours_splash",
         splash_options(),

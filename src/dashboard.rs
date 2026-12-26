@@ -28,11 +28,12 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
-fn nz(s: String) -> String {
-    if s.trim().is_empty() { "?".into() } else { s.trim().to_string() }
+fn nz(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() { "?".into() } else { t.to_string() }
 }
 
-/// Collect extended system information through PowerShell CIM queries.
+/// Collect extended system information in a single PowerShell CIM batch (~10x faster).
 /// Runs on a background thread; the UI shows a spinner until it completes.
 pub fn collect() -> SysInfo {
     let mut i = SysInfo {
@@ -41,42 +42,78 @@ pub fn collect() -> SysInfo {
         ..Default::default()
     };
 
-    i.cpu = nz(ps("(Get-CimInstance Win32_Processor).Name"));
-    i.cores = nz(ps("(Get-CimInstance Win32_Processor).NumberOfCores"));
-    i.threads = nz(ps("(Get-CimInstance Win32_Processor).NumberOfLogicalProcessors"));
-    i.gpu = nz(ps("((Get-CimInstance Win32_VideoController | ForEach-Object Name) -join '; ')"));
-    i.gpu_vram_gb = nz(ps("[math]::Round(((Get-CimInstance Win32_VideoController | Measure-Object -Maximum AdapterRAM).Maximum)/1GB,1)"));
-    i.ram_total_gb = nz(ps("[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)"));
-    i.ram_free_gb = nz(ps("[math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB,1)"));
-    i.ram_speed_mhz = nz(ps("(Get-CimInstance Win32_PhysicalMemory | Measure-Object -Average ConfiguredClockSpeed).Average"));
-    i.os = nz(ps(
-        "(Get-CimInstance Win32_OperatingSystem).Caption + ' (build ' + (Get-CimInstance Win32_OperatingSystem).BuildNumber + ')'",
-    ));
-    i.board = nz(ps(
-        "(Get-CimInstance Win32_BaseBoard).Manufacturer + ' ' + (Get-CimInstance Win32_BaseBoard).Product",
-    ));
-    i.bios = nz(ps(
-        "(Get-CimInstance Win32_BIOS).Manufacturer + ' ' + (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion",
-    ));
-    i.uptime_hours = nz(ps(
-        "[math]::Round(((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalHours,1)",
-    ));
-    i.disk_total_gb = nz(ps("[math]::Round((Get-Volume -DriveLetter C).Size/1GB,0)"));
-    i.disk_free_gb = nz(ps("[math]::Round((Get-Volume -DriveLetter C).SizeRemaining/1GB,0)"));
-    i.monitor_count = nz(ps("@(Get-CimInstance Win32_DesktopMonitor).Count"));
-    i.refresh_hz = nz(ps("(Get-CimInstance Win32_VideoController | Measure-Object -Maximum CurrentRefreshRate).Maximum"));
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+$proc = Get-CimInstance Win32_Processor | Select-Object -First 1
+$gpus = @(Get-CimInstance Win32_VideoController)
+$cs = Get-CimInstance Win32_ComputerSystem
+$os = Get-CimInstance Win32_OperatingSystem
+$board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
+$bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
+$vol = Get-Volume -DriveLetter C
+$ramAvg = (Get-CimInstance Win32_PhysicalMemory | Measure-Object -Average ConfiguredClockSpeed).Average
+$gpuVram = ($gpus | Measure-Object -Maximum AdapterRAM).Maximum
+$gpuName = ($gpus | ForEach-Object Name) -join '; '
+$refresh = ($gpus | Measure-Object -Maximum CurrentRefreshRate).Maximum
+$mons = @(Get-CimInstance Win32_DesktopMonitor).Count
+$ssd = @(Get-PhysicalDisk | Where-Object { $_.MediaType -eq 'SSD' }).Count -gt 0
+$bat = @(Get-CimInstance Win32_Battery).Count -gt 0
+$uptime = if ($os.LastBootUpTime) { [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalHours, 1).ToString($inv) } else { '' }
+$ramTot = if ($cs.TotalPhysicalMemory) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1).ToString($inv) } else { '' }
+$ramFree = if ($os.FreePhysicalMemory) { [math]::Round($os.FreePhysicalMemory / 1MB, 1).ToString($inv) } else { '' }
+$vram = if ($gpuVram) { [math]::Round($gpuVram / 1GB, 1).ToString($inv) } else { '' }
+$dTot = if ($vol.Size) { [math]::Round($vol.Size / 1GB, 0).ToString($inv) } else { '' }
+$dFree = if ($vol.SizeRemaining) { [math]::Round($vol.SizeRemaining / 1GB, 0).ToString($inv) } else { '' }
+$lines = @(
+  "cpu=$($proc.Name)"
+  "cores=$($proc.NumberOfCores)"
+  "threads=$($proc.NumberOfLogicalProcessors)"
+  "gpu=$gpuName"
+  "vram=$vram"
+  "ram_total=$ramTot"
+  "ram_free=$ramFree"
+  "ram_speed=$ramAvg"
+  "os=$($os.Caption) (build $($os.BuildNumber))"
+  "board=$($board.Manufacturer) $($board.Product)"
+  "bios=$($bios.Manufacturer) $($bios.SMBIOSBIOSVersion)"
+  "uptime=$uptime"
+  "disk_total=$dTot"
+  "disk_free=$dFree"
+  "monitors=$mons"
+  "refresh=$refresh"
+  "ssd=$ssd"
+  "battery=$bat"
+)
+$lines -join "`n"
+"#;
 
-    // Hardware profile signals for the recommended set.
-    i.ssd = ps(
-        "@(Get-PhysicalDisk | Where-Object { $_.MediaType -eq 'SSD' }).Count -gt 0",
-    )
-    .trim()
-    .eq_ignore_ascii_case("true");
-    i.has_battery = ps("(Get-CimInstance Win32_Battery).Count")
-        .trim()
-        .parse::<i32>()
-        .map(|n| n > 0)
-        .unwrap_or(false);
+    let out = ps(script);
+    for line in out.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "cpu" => i.cpu = nz(v),
+                "cores" => i.cores = nz(v),
+                "threads" => i.threads = nz(v),
+                "gpu" => i.gpu = nz(v),
+                "vram" => i.gpu_vram_gb = nz(v),
+                "ram_total" => i.ram_total_gb = nz(v),
+                "ram_free" => i.ram_free_gb = nz(v),
+                "ram_speed" => i.ram_speed_mhz = nz(v),
+                "os" => i.os = nz(v),
+                "board" => i.board = nz(v),
+                "bios" => i.bios = nz(v),
+                "uptime" => i.uptime_hours = nz(v),
+                "disk_total" => i.disk_total_gb = nz(v),
+                "disk_free" => i.disk_free_gb = nz(v),
+                "monitors" => i.monitor_count = nz(v),
+                "refresh" => i.refresh_hz = nz(v),
+                "ssd" => i.ssd = v.trim().eq_ignore_ascii_case("true"),
+                "battery" => i.has_battery = v.trim().eq_ignore_ascii_case("true"),
+                _ => {}
+            }
+        }
+    }
 
     i
 }

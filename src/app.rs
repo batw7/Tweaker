@@ -2,14 +2,15 @@ use crate::dashboard::{self, SysInfo};
 use crate::installer::{self, AppCategory, AppItem};
 use crate::live::{self, LiveStats};
 use crate::state::{Lang, RunKind, RunState};
-use crate::tweaks::{self, Category, Preset, TweakDef, UndoOp};
+use crate::tweaks::{self, Category, Preset, TweakDef};
 use crate::util;
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-pub const APP_VERSION: &str = "1.0";
+pub const APP_VERSION: &str = "1.1";
+const SETTINGS_FILE: &str = "settings.ini";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -27,6 +28,13 @@ enum FinishKind {
     Undo,
 }
 
+struct FinishState {
+    kind: FinishKind,
+    applied: usize,
+    total: usize,
+    restart_required: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Icon {
     Grid,
@@ -38,9 +46,9 @@ enum Icon {
 const ACCENTS: [egui::Color32; 5] = [
     egui::Color32::from_rgb(0x25, 0x63, 0xeb), // mavi
     egui::Color32::from_rgb(0x1d, 0x3f, 0x8f), // lacivert
-    egui::Color32::from_rgb(0xdc, 0x26, 0x26), // kirmizi
+    egui::Color32::from_rgb(0xdc, 0x26, 0x26), // kırmızı
     egui::Color32::from_rgb(0xf5, 0x9e, 0x0b), // turuncu
-    egui::Color32::from_rgb(0x16, 0xa3, 0x4a), // yesil
+    egui::Color32::from_rgb(0x16, 0xa3, 0x4a), // yeşil
 ];
 
 /// Explicit theme palette: every text/background pair stays readable.
@@ -122,6 +130,7 @@ struct S {
     install_done: &'static str,
     undo_done: &'static str,
     restart_body: &'static str,
+    no_restart_body: &'static str,
     install_body: &'static str,
     undo_body: &'static str,
     yes_restart: &'static str,
@@ -191,9 +200,10 @@ fn strings(l: Lang) -> S {
             tweak_done: "Tweak tamamlandı",
             install_done: "Kurulum tamamlandı",
             undo_done: "Geri alma tamamlandı",
-            restart_body: "Seçili işlemler tamamlandı. Değişikliklerin tam geçerli olması için yeniden başlatma gerekiyor. Şimdi yeniden başlatılsın mı?",
+            restart_body: "Değişikliklerin tam geçerli olması için bilgisayarın yeniden başlatılması önerilir. Şimdi yeniden başlatılsın mı?",
+            no_restart_body: "Seçili işlemler tamamlandı. Bilgisayarı yeniden başlatmak gerekmiyor.",
             install_body: "Seçili kurulumlar tamamlandı. Yeniden başlatma gerekmiyor.",
-            undo_body: "Bu oturumda uygulanan tweakler geri alındı. Yeniden başlatma önerilir.",
+            undo_body: "Geri alma işlemleri tamamlandı. Değişikliklerin tam yansıması için yeniden başlatma önerilir.",
             yes_restart: "Evet, yeniden başlat",
             later: "Daha sonra",
             close: "Kapat",
@@ -204,7 +214,7 @@ fn strings(l: Lang) -> S {
             theme_light: "Açık",
             set_accent: "Vurgu rengi",
             set_lang: "Dil / Language",
-            session_note: "Ayarlar oturum boyunca geçerlidir; program sistemde dosya oluşturmaz.",
+            session_note: "Ayarlar ve geri alma (Undo) kaydı %APPDATA%\\NeveroursTweaker altında saklanır.",
         },
         Lang::En => S {
             nav_dashboard: "Dashboard",
@@ -258,9 +268,10 @@ fn strings(l: Lang) -> S {
             tweak_done: "Tweaks finished",
             install_done: "Installs finished",
             undo_done: "Undo finished",
-            restart_body: "Selected operations completed. A restart is required for all changes to take effect. Restart now?",
+            restart_body: "A restart is recommended for all changes to take effect. Restart now?",
+            no_restart_body: "Selected operations completed. No PC restart required.",
             install_body: "Selected installs finished. No restart required.",
-            undo_body: "Tweaks applied in this session were reverted. A restart is recommended.",
+            undo_body: "Undo operations completed. A restart is recommended for all changes to revert cleanly.",
             yes_restart: "Yes, restart",
             later: "Later",
             close: "Close",
@@ -271,9 +282,38 @@ fn strings(l: Lang) -> S {
             theme_light: "Light",
             set_accent: "Accent color",
             set_lang: "Language / Dil",
-            session_note: "Settings apply for this session; the app writes no files to the system.",
+            session_note: "Settings and persistent Undo history are saved under %APPDATA%\\NeveroursTweaker.",
         },
     }
+}
+
+fn load_settings() -> (bool, usize, Lang) {
+    let mut dark = true;
+    let mut accent = 0usize;
+    let mut lang = Lang::Tr;
+    if let Some(txt) = util::load_config_file(SETTINGS_FILE) {
+        for line in txt.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "dark" => dark = v.trim() != "0",
+                    "accent" => accent = v.trim().parse().unwrap_or(0).min(ACCENTS.len() - 1),
+                    "lang" => lang = if v.trim() == "en" { Lang::En } else { Lang::Tr },
+                    _ => {}
+                }
+            }
+        }
+    }
+    (dark, accent, lang)
+}
+
+fn save_settings(dark: bool, accent: usize, lang: Lang) {
+    let body = format!(
+        "dark={}\naccent={}\nlang={}\n",
+        if dark { "1" } else { "0" },
+        accent,
+        if lang == Lang::En { "en" } else { "tr" }
+    );
+    let _ = util::save_config_file(SETTINGS_FILE, &body);
 }
 
 pub struct TweakerApp {
@@ -290,12 +330,13 @@ pub struct TweakerApp {
     statuses_scanned: bool,
     installed: Arc<Mutex<BTreeSet<&'static str>>>,
     installed_scanned: bool,
-    finish: Option<(FinishKind, bool)>,
+    finish: Option<FinishState>,
     countdown_start: Option<Instant>,
     prev_tab: Tab,
     dark: bool,
     accent_idx: usize,
     lang: Lang,
+    applied_style: Option<(bool, usize)>,
 }
 
 impl TweakerApp {
@@ -313,6 +354,9 @@ impl TweakerApp {
         let live_shared: Arc<Mutex<LiveStats>> = Arc::new(Mutex::new(LiveStats::default()));
         live::spawn_sampler(Arc::clone(&live_shared));
 
+        let (dark, accent_idx, lang) = load_settings();
+        let saved_undo = tweaks::load_undo_log();
+
         TweakerApp {
             tab: Tab::Dashboard,
             tweaks: tweaks::catalog(),
@@ -322,7 +366,7 @@ impl TweakerApp {
             sys_info,
             live: live_shared,
             run: Arc::new(RunState::new()),
-            undo: Arc::new(Mutex::new(Vec::<UndoOp>::new())),
+            undo: Arc::new(Mutex::new(saved_undo)),
             statuses: Arc::new(Mutex::new(HashMap::new())),
             statuses_scanned: false,
             installed: Arc::new(Mutex::new(BTreeSet::new())),
@@ -330,9 +374,10 @@ impl TweakerApp {
             finish: None,
             countdown_start: None,
             prev_tab: Tab::Dashboard,
-            dark: true,
-            accent_idx: 0,
-            lang: Lang::Tr,
+            dark,
+            accent_idx,
+            lang,
+            applied_style: None,
         }
     }
 
@@ -374,18 +419,9 @@ impl TweakerApp {
         let apps = self.apps.clone();
         let installed = Arc::clone(&self.installed);
         std::thread::spawn(move || {
-            for a in apps {
-                let listed = util::run_hidden(
-                    "winget",
-                    &["list", "--id", a.winget_id, "-e", "--accept-source-agreements"],
-                )
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-                if listed {
-                    if let Ok(mut g) = installed.lock() {
-                        g.insert(a.id);
-                    }
-                }
+            let found = installer::scan_installed(&apps);
+            if let Ok(mut g) = installed.lock() {
+                *g = found;
             }
         });
     }
@@ -499,7 +535,11 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: egui::Color32
 
 impl eframe::App for TweakerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        style_setup(ctx, self.dark, self.accent());
+        let style_key = (self.dark, self.accent_idx);
+        if self.applied_style != Some(style_key) {
+            style_setup(ctx, self.dark, self.accent());
+            self.applied_style = Some(style_key);
+        }
 
         if self.run.is_running() || self.countdown_start.is_some() {
             ctx.request_repaint();
@@ -512,7 +552,12 @@ impl eframe::App for TweakerApp {
                 RunKind::Install => FinishKind::Install,
                 RunKind::Undo => FinishKind::Undo,
             };
-            self.finish = Some((kind, info.restart_required));
+            self.finish = Some(FinishState {
+                kind,
+                applied: info.applied_count,
+                total: info.total_count,
+                restart_required: info.restart_required,
+            });
             self.tab = self.prev_tab;
             self.statuses_scanned = false;
             self.installed_scanned = false;
@@ -532,8 +577,7 @@ impl eframe::App for TweakerApp {
             (phase, done, total, running, logs)
         };
 
-        let show_log_panel = !matches!(self.tab, Tab::Run)
-            && (running || !logs.is_empty());
+        let show_log_panel = !matches!(self.tab, Tab::Run) && (running || !logs.is_empty());
         if show_log_panel {
             let log_bg = pal.log_bg;
             egui::TopBottomPanel::bottom("log_panel")
@@ -575,16 +619,18 @@ impl eframe::App for TweakerApp {
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 if ui
-                                    .button(egui::RichText::new(s.copy_log).small().color(pal.fg_dim))
+                                    .button(
+                                        egui::RichText::new(s.copy_log).small().color(pal.fg_dim),
+                                    )
                                     .clicked()
                                 {
-                                    let joined =
-                                        logs.iter().rev().cloned().collect::<Vec<_>>().join("\n");
-                                    ui.output_mut(|o| o.copied_text = joined);
+                                    ui.output_mut(|o| o.copied_text = logs.join("\n"));
                                 }
                                 if ui
                                     .button(
-                                        egui::RichText::new(s.close_panel).small().color(pal.fg_dim),
+                                        egui::RichText::new(s.close_panel)
+                                            .small()
+                                            .color(pal.fg_dim),
                                     )
                                     .clicked()
                                 {
@@ -600,7 +646,7 @@ impl eframe::App for TweakerApp {
                         .auto_shrink(false)
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
-                            for line in logs.iter().rev() {
+                            for line in logs.iter() {
                                 let color = if line.contains("[OK]") {
                                     egui::Color32::from_rgb(0x2f, 0x9e, 0x63)
                                 } else if line.contains("[UYARI]") {
@@ -638,7 +684,6 @@ impl eframe::App for TweakerApp {
             .show(ctx, |ui| {
                 ui.set_min_height(ui.available_height());
 
-                // Brand block, centered in the panel.
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new("NEVEROURS")
@@ -677,7 +722,7 @@ impl eframe::App for TweakerApp {
                         &painter,
                         rect.left_center() + egui::vec2(20.0, 0.0),
                         icon,
-                        pal.on_accent,
+                        if selected { pal.on_accent } else { fg },
                     );
                     let label_color = if selected { pal.on_accent } else { fg };
                     let label_rect = egui::Rect::from_min_max(
@@ -786,8 +831,7 @@ impl eframe::App for TweakerApp {
                                         start_action = Some(Tab::Installer);
                                     }
                                 }
-                                Tab::Settings => {}
-                                Tab::Run => {}
+                                Tab::Settings | Tab::Run => {}
                             }
                         },
                     );
@@ -805,8 +849,8 @@ impl eframe::App for TweakerApp {
         }
         if let Some(tab) = start_action {
             self.prev_tab = tab;
-            self.tab = Tab::Run;
             self.start_current();
+            self.tab = Tab::Run;
         }
 
         // ---------- central content ----------
@@ -827,23 +871,34 @@ impl eframe::App for TweakerApp {
         // ---------- completion modal ----------
         let mut confirm_restart = false;
         let mut dismiss = false;
-        if let Some((kind, restart)) = self.finish {
+        if let Some(ref f) = self.finish {
             if self.countdown_start.is_none() {
-                let (title, body) = match kind {
-                    FinishKind::Tweaks => (s.tweak_done, s.restart_body),
-                    FinishKind::Install => (s.install_done, s.install_body),
-                    FinishKind::Undo => (s.undo_done, s.undo_body),
+                let (title, body) = match f.kind {
+                    FinishKind::Tweaks => {
+                        let b = if f.restart_required {
+                            s.restart_body
+                        } else {
+                            s.no_restart_body
+                        };
+                        (s.tweak_done, format!("({}/{}) {}", f.applied, f.total, b))
+                    }
+                    FinishKind::Install => {
+                        (s.install_done, format!("({}/{}) {}", f.applied, f.total, s.install_body))
+                    }
+                    FinishKind::Undo => {
+                        (s.undo_done, format!("({}/{}) {}", f.applied, f.total, s.undo_body))
+                    }
                 };
                 egui::Window::new(title)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                     .show(ctx, |ui| {
-                        ui.set_width(430.0);
+                        ui.set_width(440.0);
                         ui.label(egui::RichText::new(body).color(fg));
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if restart {
+                            if f.restart_required {
                                 if ui
                                     .button(egui::RichText::new(s.yes_restart).strong())
                                     .clicked()
@@ -853,7 +908,7 @@ impl eframe::App for TweakerApp {
                             } else if ui.button(s.close).clicked() {
                                 dismiss = true;
                             }
-                            if ui.button(s.later).clicked() {
+                            if f.restart_required && ui.button(s.later).clicked() {
                                 dismiss = true;
                             }
                         });
@@ -888,7 +943,6 @@ impl eframe::App for TweakerApp {
                         );
                         if ui.button(s.cancel).clicked() {
                             self.countdown_start = None;
-                            let _ = util::run_hidden("shutdown", &["/a"]);
                         }
                     });
                 });
@@ -990,9 +1044,7 @@ impl TweakerApp {
                         .min_col_width(150.0)
                         .show(ui, |ui| {
                             for (label, value) in &rows {
-                                ui.label(
-                                    egui::RichText::new(*label).small().color(accent),
-                                );
+                                ui.label(egui::RichText::new(*label).small().color(accent));
                                 ui.label(
                                     egui::RichText::new(value.clone())
                                         .strong()
@@ -1029,7 +1081,8 @@ impl TweakerApp {
         let sys = self.sys_info.lock().map(|g| g.clone()).unwrap_or(None);
         let mut apply_hw_recommended = false;
         let mut apply_preset: Option<Preset> = None;
-        ui.horizontal(|ui| {
+        let mut do_undo = false;
+        ui.horizontal_wrapped(|ui| {
             if ui.button(egui::RichText::new(s.rec_set).small()).clicked() {
                 apply_hw_recommended = true;
             }
@@ -1057,11 +1110,14 @@ impl TweakerApp {
             )
             .fill(self.accent());
             if ui.add_enabled(!running && undo_count > 0, btn).clicked() {
-                self.prev_tab = Tab::Tweaks;
-                self.tab = Tab::Run;
-                self.run_undo();
+                do_undo = true;
             }
         });
+        if do_undo {
+            self.prev_tab = Tab::Tweaks;
+            self.run_undo();
+            self.tab = Tab::Run;
+        }
         if apply_hw_recommended {
             let (ssd, battery, gpu) = match sys {
                 Some(ref i) => (i.ssd, i.has_battery, i.gpu.clone()),
@@ -1076,6 +1132,7 @@ impl TweakerApp {
         if let Some(p) = apply_preset {
             self.selected_tweaks = p.ids().iter().copied().collect();
         }
+
         ui.add_space(4.0);
 
         let lang = self.lang;
@@ -1086,6 +1143,7 @@ impl TweakerApp {
             title: &'static str,
             desc: &'static str,
             recommended: bool,
+            win11_only: bool,
         }
         let mut by_cat: Vec<(Category, Vec<Row>)> = Vec::new();
         for cat in [
@@ -1103,9 +1161,12 @@ impl TweakerApp {
                     title: t.title(lang),
                     desc: t.desc(lang),
                     recommended: t.recommended,
+                    win11_only: t.win11_only,
                 })
                 .collect();
-            by_cat.push((cat, rows));
+            if !rows.is_empty() {
+                by_cat.push((cat, rows));
+            }
         }
         let mut sel: BTreeSet<&'static str> = self.selected_tweaks.clone();
 
@@ -1113,11 +1174,10 @@ impl TweakerApp {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
             for (cat, rows) in &by_cat {
                 let count = rows.iter().filter(|r| sel.contains(r.id)).count();
-                let header =
-                    egui::RichText::new(format!("{}  ({})", cat.title(lang), count))
-                        .small()
-                        .strong()
-                        .color(self.accent());
+                let header = egui::RichText::new(format!("{}  ({})", cat.title(lang), count))
+                    .small()
+                    .strong()
+                    .color(self.accent());
                 egui::CollapsingHeader::new(header)
                     .default_open(true)
                     .show(ui, |ui| {
@@ -1131,8 +1191,6 @@ impl TweakerApp {
                                         sel.remove(r.id);
                                     }
                                 }
-                                // Whole title row toggles selection and shows
-                                // the description only as a hover tooltip.
                                 let label = egui::Label::new(
                                     egui::RichText::new(r.title)
                                         .strong()
@@ -1147,6 +1205,13 @@ impl TweakerApp {
                                     } else {
                                         sel.insert(r.id);
                                     }
+                                }
+                                if r.win11_only {
+                                    ui.label(
+                                        egui::RichText::new("Win11")
+                                            .small()
+                                            .color(pal.fg_dim),
+                                    );
                                 }
                                 if r.recommended {
                                     ui.label(
@@ -1226,8 +1291,10 @@ impl TweakerApp {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
             for (cat, rows) in &by_cat {
-                let header =
-                    egui::RichText::new(cat.title(lang)).small().strong().color(self.accent());
+                let header = egui::RichText::new(cat.title(lang))
+                    .small()
+                    .strong()
+                    .color(self.accent());
                 egui::CollapsingHeader::new(header)
                     .default_open(true)
                     .show(ui, |ui| {
@@ -1298,13 +1365,9 @@ impl TweakerApp {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new(if running {
-                    s.running
-                } else {
-                    s.ready
-                })
-                .size(16.0)
-                .color(accent),
+                egui::RichText::new(if running { s.running } else { s.ready })
+                    .size(16.0)
+                    .color(accent),
             );
             if !phase.is_empty() {
                 ui.label(egui::RichText::new(&phase).small().color(pal.fg_dim));
@@ -1330,7 +1393,7 @@ impl TweakerApp {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                for line in logs.iter().rev() {
+                for line in logs.iter() {
                     let color = if line.contains("[OK]") {
                         egui::Color32::from_rgb(0x2f, 0x9e, 0x63)
                     } else if line.contains("[UYARI]") {
@@ -1352,6 +1415,7 @@ impl TweakerApp {
 
     fn ui_settings(&mut self, ui: &mut egui::Ui, s: &S, pal: &Pal) {
         let accent = self.accent();
+        let prev = (self.dark, self.accent_idx, self.lang);
 
         egui::Grid::new("settings_grid")
             .num_columns(2)
@@ -1370,8 +1434,7 @@ impl TweakerApp {
                     for (idx, c) in ACCENTS.iter().enumerate() {
                         let selected = self.accent_idx == idx;
                         let size = egui::vec2(30.0, 26.0);
-                        let (rect, resp) =
-                            ui.allocate_exact_size(size, egui::Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                         let painter = ui.painter_at(rect);
                         painter.circle_filled(rect.center(), 9.0, *c);
                         if selected {
@@ -1396,6 +1459,10 @@ impl TweakerApp {
                 });
                 ui.end_row();
             });
+
+        if (self.dark, self.accent_idx, self.lang) != prev {
+            save_settings(self.dark, self.accent_idx, self.lang);
+        }
 
         ui.add_space(12.0);
         ui.separator();

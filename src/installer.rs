@@ -1,5 +1,6 @@
-﻿use crate::state::{Lang, RunKind, SharedRun};
+use crate::state::{Lang, RunKind, SharedRun};
 use crate::util::run_hidden;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppCategory {
@@ -12,13 +13,13 @@ pub enum AppCategory {
 impl AppCategory {
     pub fn title(&self, l: Lang) -> &'static str {
         match (self, l) {
-            (AppCategory::Browsers, Lang::Tr) => "TarayÄ±cÄ±lar",
+            (AppCategory::Browsers, Lang::Tr) => "Tarayıcılar",
             (AppCategory::Browsers, Lang::En) => "Browsers",
-            (AppCategory::Essentials, Lang::Tr) => "Temel AraÃ§lar (hafif)",
+            (AppCategory::Essentials, Lang::Tr) => "Temel Araçlar (hafif)",
             (AppCategory::Essentials, Lang::En) => "Essentials (lightweight)",
-            (AppCategory::Media, Lang::Tr) => "Medya & KayÄ±t",
+            (AppCategory::Media, Lang::Tr) => "Medya & Kayıt",
             (AppCategory::Media, Lang::En) => "Media & Recording",
-            (AppCategory::Tools, Lang::Tr) => "GeliÅŸtirici",
+            (AppCategory::Tools, Lang::Tr) => "Geliştirici",
             (AppCategory::Tools, Lang::En) => "Developer",
         }
     }
@@ -58,57 +59,73 @@ pub fn catalog() -> Vec<AppItem> {
     use AppCategory::{Browsers, Essentials, Media, Tools};
     vec![
         app!("chrome", Browsers, "Google Chrome",
-            "En yaygÄ±n tarayÄ±cÄ±; bellek kullanÄ±mÄ± yÃ¼ksek.", "Most common browser; higher RAM use.",
+            "En yaygın tarayıcı; bellek kullanımı yüksek.", "Most common browser; higher RAM use.",
             "Google.Chrome"),
         app!("brave", Browsers, "Brave",
-            "Reklam engelleyici iÃ§eren Chromium tabanlÄ±.", "Chromium-based with built-in blocker.",
+            "Reklam engelleyici içeren Chromium tabanlı.", "Chromium-based with built-in blocker.",
             "Brave.Brave"),
         app!("firefox", Browsers, "Mozilla Firefox",
-            "BaÄŸÄ±msÄ±z motorlu, bellek yÃ¶netimi dengeli.", "Independent engine, balanced memory use.",
+            "Bağımsız motorlu, bellek yönetimi dengeli.", "Independent engine, balanced memory use.",
             "Mozilla.Firefox"),
         app!("opera", Browsers, "Opera",
-            "VPN ve yerleÅŸik araÃ§lar iÃ§erir.", "Includes VPN and bundled tools.",
+            "VPN ve yerleşik araçlar içerir.", "Includes VPN and bundled tools.",
             "Opera.Opera"),
         app!("vivaldi", Browsers, "Vivaldi",
-            "Ã–zelleÅŸtirmeye yatkÄ±n, sekmeleri uyutur.", "Highly customizable; sleeps tabs.",
+            "Özelleştirmeye yatkın, sekmeleri uyutur.", "Highly customizable; sleeps tabs.",
             "Vivaldi.Vivaldi"),
         app!("7zip", Essentials, "7-Zip",
-            "En hafif arÅŸivleyici; RAM baskÄ±sÄ± yok.", "Lightest archiver; negligible RAM.",
+            "En hafif arşivleyici; RAM baskısı yok.", "Lightest archiver; negligible RAM.",
             "7zip.7zip"),
         app!("everything", Essentials, "Everything",
-            "AnlÄ±k dosya arama; ~10 MB RAM.", "Instant file search; ~10 MB RAM.",
+            "Anlık dosya arama; ~10 MB RAM.", "Instant file search; ~10 MB RAM.",
             "voidtools.Everything"),
         app!("sumatrapdf", Essentials, "SumatraPDF",
-            "Ã‡ok hafif PDF okuyucu.", "Very light PDF reader.",
+            "Çok hafif PDF okuyucu.", "Very light PDF reader.",
             "SumatraPDF.SumatraPDF"),
         app!("npp", Essentials, "Notepad++",
-            "Hafif metin/kod editÃ¶rÃ¼.", "Lightweight text/code editor.",
+            "Hafif metin/kod editörü.", "Lightweight text/code editor.",
             "Notepad++.Notepad++"),
         app!("irfanview", Essentials, "IrfanView",
-            "Ã‡ok hÄ±zlÄ± ve kÃ¼Ã§Ã¼k gÃ¶rÃ¼ntÃ¼leyici.", "Fast, tiny image viewer.",
+            "Çok hızlı ve küçük görüntüleyici.", "Fast, tiny image viewer.",
             "IrfanSkiljan.IrfanView"),
         app!("screentogif", Media, "ScreenToGif",
-            "KayÄ±t/GIF aracÄ±; RAM baskÄ±sÄ± dÃ¼ÅŸÃ¼k.", "Recorder/GIF tool with low RAM use.",
+            "Kayıt/GIF aracı; RAM baskısı düşük.", "Recorder/GIF tool with low RAM use.",
             "NickeManarin.ScreenToGif"),
         app!("sharex", Media, "ShareX",
-            "Ekran gÃ¶rÃ¼ntÃ¼sÃ¼/kayÄ±t; isteÄŸe baÄŸlÄ± RAM.", "Screenshot/recording; on-demand RAM.",
+            "Ekran görüntüsü/kayıt; isteğe bağlı RAM.", "Screenshot/recording; on-demand RAM.",
             "ShareX.ShareX"),
         app!("vlc", Media, "VLC Media Player",
-            "Her formatÄ± aÃ§an hafif oynatÄ±cÄ±.", "Plays everything; light.",
+            "Her formatı açan hafif oynatıcı.", "Plays everything; light.",
             "VideoLAN.VLC"),
         app!("git", Tools, "Git",
-            "SÃ¼rÃ¼m kontrol; boÅŸta RAM harcamaz.", "Version control; idle RAM-free.",
+            "Sürüm kontrol; boşta RAM harcamaz.", "Version control; idle RAM-free.",
             "Git.Git"),
         app!("vscode", Tools, "VS Code",
-            "Kod editÃ¶rÃ¼; aÃ§Ä±kken bellek kullanÄ±r.", "Code editor; uses RAM while open.",
+            "Kod editörü; açıkken bellek kullanır.", "Code editor; uses RAM while open.",
             "Microsoft.VisualStudioCode"),
         app!("dotnet8", Tools, ".NET Desktop Runtime 8",
-            "BirÃ§ok masaÃ¼stÃ¼ uygulamasÄ±nÄ±n Ã§alÄ±ÅŸma zamanÄ±.", "Runtime for many desktop apps.",
+            "Birçok masaüstü uygulamasının çalışma zamanı.", "Runtime for many desktop apps.",
             "Microsoft.DotNet.DesktopRuntime.8"),
         app!("powertoys", Tools, "PowerToys",
-            "Ãœretkenlik paketi; ~100 MB RAM tutar.", "Productivity suite; holds ~100 MB RAM.",
+            "Üretkenlik paketi; ~100 MB RAM tutar.", "Productivity suite; holds ~100 MB RAM.",
             "Microsoft.PowerToys"),
     ]
+}
+
+/// Detect installed apps in a single `winget list` call (~10x faster than per-app probes).
+pub fn scan_installed(apps: &[AppItem]) -> BTreeSet<&'static str> {
+    let mut found = BTreeSet::new();
+    let out = match run_hidden("winget", &["list", "--accept-source-agreements"]) {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_ascii_lowercase(),
+        _ => return found,
+    };
+    for a in apps {
+        let needle = a.winget_id.to_ascii_lowercase();
+        if out.contains(&needle) {
+            found.insert(a.id);
+        }
+    }
+    found
 }
 
 /// Install selected apps sequentially with winget on a worker thread.
@@ -116,20 +133,15 @@ pub fn run_installs(run: SharedRun, selected: Vec<AppItem>, _lang: Lang) {
     let total = selected.len();
     std::thread::spawn(move || {
         run.reset_for(RunKind::Install, total);
-        run.log("=== Neverours Tweaker v1.0 - install run started ===");
+        run.log("=== Neverours Tweaker v1.1 - install run started ===");
         run.log("winget (silent mode)");
 
+        let already = scan_installed(&selected);
         let mut ok_count = 0usize;
         for (i, item) in selected.iter().enumerate() {
             run.set_phase(&format!("({}/{}) {}", i + 1, total, item.title));
-            // Installed detection: winget list probes before installing.
-            let listed = run_hidden(
-                "winget",
-                &["list", "--id", item.winget_id, "-e", "--accept-source-agreements"],
-            )
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-            if listed {
+            if already.contains(item.id) {
+                ok_count += 1;
                 run.log(&format!("[OK] {} already installed - skipped", item.title));
                 run.done.store(i + 1, std::sync::atomic::Ordering::SeqCst);
                 continue;
@@ -155,7 +167,14 @@ pub fn run_installs(run: SharedRun, selected: Vec<AppItem>, _lang: Lang) {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         let outp = String::from_utf8_lossy(&out.stdout).trim().to_string();
                         let detail = if !outp.is_empty() { outp } else { err };
-                        let tail: String = detail.chars().rev().take(400).collect::<String>().chars().rev().collect();
+                        let tail: String = detail
+                            .chars()
+                            .rev()
+                            .take(400)
+                            .collect::<String>()
+                            .chars()
+                            .rev()
+                            .collect();
                         run.log(&format!("[UYARI] {} failed: {}", item.title, tail));
                     }
                 }
@@ -168,6 +187,6 @@ pub fn run_installs(run: SharedRun, selected: Vec<AppItem>, _lang: Lang) {
             "=== Done: {}/{} install(s) successful ===",
             ok_count, total
         ));
-        run.finish(RunKind::Install, false);
+        run.finish(RunKind::Install, ok_count, total, false);
     });
 }
